@@ -59,6 +59,10 @@ svg{display:block}
 .slot canvas{width:100%;height:100%;display:block;pointer-events:none}
 .slot.sel{box-shadow:0 0 0 3px var(--accent)}
 .slot.dragging canvas{opacity:.25}
+.slot.fuse{box-shadow:inset 0 0 0 2px var(--ink);animation:fusePulse .9s ease-in-out infinite alternate}
+.slot.fuse.sel{box-shadow:inset 0 0 0 2px var(--ink),0 0 0 3px var(--accent)}
+.slot.fuse::after{content:attr(data-taps);position:absolute;top:3px;right:5px;font:700 11px/1 var(--body);color:var(--ink);opacity:.75}
+@keyframes fusePulse{to{transform:scale(.94)}}
 .slot.special{isolation:isolate;background:conic-gradient(from var(--a,0deg),#ff4d6d,#ffd23f,#3dffb8,#3dd6ff,#a46bff,#ff4d6d);animation:spin 1.6s linear infinite}
 .slot.special::after{content:"";position:absolute;inset:3px;border-radius:9px;background:var(--empty);z-index:-1}
 @property --a{syntax:"<angle>";inherits:false;initial-value:0deg}
@@ -215,7 +219,7 @@ const nMatch = H.match(/n(\d{1,2})/);
 const CFG = {
   N: nMatch ? Math.max(5, Math.min(20, +nMatch[1])) : 10,
   TRAY: 10,            // 2 Reihen à 5; neu gewürfelt, sobald 5 verbraucht sind
-  P2: 0.22,            // Anteil 2×2-Steine
+  P2: 0.06,            // Anteil 2×2-Steine (selten; große Steine entstehen v. a. durch Verschmelzen)
   SPECIAL: TEST ? 0.2 : 0.005,
   SPEED: TEST ? 9999 : 60,   // Sekunden für den Wisch-Bonus
   BLUR_WINDOW: 3000,
@@ -344,6 +348,7 @@ const Sound = (() => {
       else if (kind === 'look'){ [60, 64, 67, 72].forEach(m => tone(m, t, .1, sfxG, 1.1)); run([84, 88, 91, 96], .06, .1, .3, .1); }
       else if (kind === 'mirror') run([79, 91, 79, 91], .07, .14, .16);
       else if (kind === 'beam') run([60, 64, 67, 72, 76, 79, 84], .025, .12, .16);
+      else if (kind === 'fuse'){ run([60, 67, 72, 79], .06, .16, .3); tone(48, t + .2, .25, sfxG, .6); }
       else run([72, 76, 79, 84, 88], .035, .13, .2);
     },
     finish(){ if (!ok()) return; run([60, 64, 67, 72, 76, 79, 84], .07, .16, .3); const t = now() + .5; [72, 76, 79].forEach(m => tone(m, t, .14, sfxG, 1.6)); },
@@ -459,6 +464,80 @@ function occGrid(pieces, n){
   return g;
 }
 
+/* Rechteck mit einzeln gerundeten Ecken [oben-links, oben-rechts, unten-rechts, unten-links] */
+function rr4(ctx, x, y, w, h, rad){
+  const m = Math.min(w, h)/2, [a, b, c, d] = rad.map(v => Math.max(0, Math.min(v, m)));
+  ctx.moveTo(x+a, y); ctx.lineTo(x+w-b, y); b ? ctx.arcTo(x+w, y, x+w, y+b, b) : ctx.lineTo(x+w, y);
+  ctx.lineTo(x+w, y+h-c); c ? ctx.arcTo(x+w, y+h, x+w-c, y+h, c) : ctx.lineTo(x+w, y+h);
+  ctx.lineTo(x+d, y+h); d ? ctx.arcTo(x, y+h, x, y+h-d, d) : ctx.lineTo(x, y+h);
+  ctx.lineTo(x, y+a); a ? ctx.arcTo(x, y, x+a, y, a) : ctx.lineTo(x, y);
+  ctx.closePath();
+}
+
+/* Gleichfarbige, sich berührende Felder werden zu einer Fläche ohne Fugen */
+function drawMerged(ctx, L, grid, n, T, inv){
+  const st = T.style, R = L.cell * RAD[st], u = L.cell, g = L.gap;
+  const same = (r, c, k) => r >= 0 && c >= 0 && r < n && c < n && grid[r][c] === k;
+  const cells = [], joints = [];
+  for (let r=0; r<n; r++) for (let c=0; c<n; c++){
+    const k = grid[r][c]; if (k < 0) continue;
+    const up = same(r-1,c,k), dn = same(r+1,c,k), lf = same(r,c-1,k), rt = same(r,c+1,k);
+    const x = L.pad + c*L.step, y = L.pad + r*L.step;
+    cells.push({k, r, c, x, y, w: u + (rt ? g : 0), h: u + (dn ? g : 0), up, dn, lf, rt,
+      rad: [!up && !lf ? R : 0, !up && !rt ? R : 0, !dn && !rt ? R : 0, !dn && !lf ? R : 0]});
+  }
+  // Kreuzungspunkte zwischen 4 Feldern: füllen, wenn mind. 3 davon dieselbe Farbe haben
+  for (let r=0; r<n-1; r++) for (let c=0; c<n-1; c++){
+    const q = [grid[r][c], grid[r][c+1], grid[r+1][c], grid[r+1][c+1]];
+    for (const k of q){ if (k >= 0 && q.filter(v => v === k).length >= 3){ joints.push({k, x: L.pad + c*L.step + u, y: L.pad + r*L.step + u}); break; } }
+  }
+  const col = k => colorOf(T, k, inv);
+  const fillAll = (colorFn, dx = 0, dy = 0, hFn) => {
+    for (const s of cells){ ctx.fillStyle = colorFn(s.k); ctx.beginPath(); rr4(ctx, s.x+dx, s.y+dy, s.w, hFn ? hFn(s) : s.h, s.rad); ctx.fill(); }
+    for (const j of joints){ ctx.fillStyle = colorFn(j.k); ctx.fillRect(j.x+dx, j.y+dy, g, g); }
+  };
+  ctx.save();
+  if (st === 'toy'){
+    const d = u*.09;
+    fillAll(k => shade(col(k), -.3), 0, d*.5, s => s.h - d*.5);
+    fillAll(col, 0, 0, s => s.dn ? s.h : s.h - d);
+    ctx.globalAlpha = .5;
+    for (const s of cells) if (!s.up){
+      const x0 = s.lf ? s.x : s.x + u*.14, x1 = s.rt ? s.x + s.w : s.x + u - u*.14;
+      ctx.fillStyle = shade(col(s.k), .35); ctx.beginPath(); rr4(ctx, x0, s.y + u*.1, x1 - x0, u*.14, [s.lf ? 0 : u*.07, s.rt ? 0 : u*.07, s.rt ? 0 : u*.07, s.lf ? 0 : u*.07]); ctx.fill();
+    }
+  } else if (st === 'glow'){
+    ctx.globalAlpha = .3; fillAll(col); ctx.globalAlpha = 1;
+    const lw = Math.max(1.5, u*.09), h = lw/2; ctx.lineWidth = lw; ctx.lineCap = 'round';
+    for (const s of cells){
+      const c = col(s.k); ctx.strokeStyle = c; ctx.shadowColor = c; ctx.shadowBlur = u*.4; ctx.beginPath();
+      if (!s.up){ ctx.moveTo(s.x + (s.lf ? 0 : h), s.y + h); ctx.lineTo(s.x + s.w - (s.rt ? 0 : h), s.y + h); }
+      if (!s.dn){ ctx.moveTo(s.x + (s.lf ? 0 : h), s.y + s.h - h); ctx.lineTo(s.x + s.w - (s.rt ? 0 : h), s.y + s.h - h); }
+      if (!s.lf){ ctx.moveTo(s.x + h, s.y + (s.up ? 0 : h)); ctx.lineTo(s.x + h, s.y + s.h - (s.dn ? 0 : h)); }
+      if (!s.rt){ ctx.moveTo(s.x + s.w - h, s.y + (s.up ? 0 : h)); ctx.lineTo(s.x + s.w - h, s.y + s.h - (s.dn ? 0 : h)); }
+      ctx.stroke();
+    }
+  } else if (st === 'riso'){
+    ctx.globalAlpha = .5; fillAll(col, u*.07, u*.05);
+    ctx.globalAlpha = .95; ctx.globalCompositeOperation = 'multiply'; fillAll(col);
+  } else if (st === 'pixel'){
+    const b = Math.max(1, Math.round(u*.12));
+    fillAll(k => shade(col(k), -.4));
+    for (const s of cells){
+      ctx.fillStyle = col(s.k);
+      const x0 = s.x + (s.lf ? 0 : b), y0 = s.y + (s.up ? 0 : b);
+      ctx.fillRect(x0, y0, s.x + s.w - (s.rt ? 0 : b) - x0, s.y + s.h - (s.dn ? 0 : b) - y0);
+      if (!s.up && !s.lf){ ctx.fillStyle = shade(col(s.k), .4); ctx.fillRect(s.x + b*1.6, s.y + b*1.6, u*.18, u*.18); }
+    }
+    for (const j of joints){ ctx.fillStyle = col(j.k); ctx.fillRect(j.x, j.y, g, g); }
+  } else { // soft
+    fillAll(col);
+    ctx.fillStyle = 'rgba(255,255,255,.55)';
+    for (const s of cells) if (!s.up && !s.lf){ ctx.beginPath(); ctx.arc(s.x + u*.3, s.y + u*.3, u*.08, 0, Math.PI*2); ctx.fill(); }
+  }
+  ctx.restore();
+}
+
 /* entry: {n, pieces:[{r,c,s,k}], theme, inv} */
 function drawBoard(ctx, W, entry, extra){
   const T = THEMES[entry.theme] || THEMES.bauklotz, L = layout(entry.n, W), rad = RAD[T.style];
@@ -469,14 +548,20 @@ function drawBoard(ctx, W, entry, extra){
     rr(ctx, L.pad+c*L.step, L.pad+r*L.step, L.cell, L.cell, L.cell*rad); ctx.fill();
   }
   const now = performance.now();
+  // Farbraster der liegenden Steine; frisch gelegte (Animation) werden obendrauf einzeln gezeichnet
+  const grid = Array.from({length: entry.n}, () => new Array(entry.n).fill(-1));
+  const animating = [];
   for (const p of entry.pieces){
-    const x = L.pad+p.c*L.step, y = L.pad+p.r*L.step, w = p.s*L.step-L.gap;
     const a = extra && extra.anims && extra.anims.get(p.id);
-    if (a){
-      const t = Math.min(1, (now-a)/220), s = .55 + .45*(1 + 2.2*Math.pow(t-1,3) + 1.2*Math.pow(t-1,2));
-      ctx.save(); ctx.translate(x+w/2, y+w/2); ctx.scale(s,s); ctx.translate(-(x+w/2), -(y+w/2));
-      drawPiece(ctx,x,y,w,L.cell,colorOf(T,p.k,entry.inv),T.style); ctx.restore();
-    } else drawPiece(ctx,x,y,w,L.cell,colorOf(T,p.k,entry.inv),T.style);
+    if (a){ animating.push([p, a]); continue; }
+    for (let dr=0; dr<p.s; dr++) for (let dc=0; dc<p.s; dc++) if (p.r+dr < entry.n && p.c+dc < entry.n) grid[p.r+dr][p.c+dc] = p.k;
+  }
+  drawMerged(ctx, L, grid, entry.n, T, entry.inv);
+  for (const [p, a] of animating){
+    const x = L.pad+p.c*L.step, y = L.pad+p.r*L.step, w = p.s*L.step-L.gap;
+    const t = Math.min(1, (now-a)/220), s = .55 + .45*(1 + 2.2*Math.pow(t-1,3) + 1.2*Math.pow(t-1,2));
+    ctx.save(); ctx.translate(x+w/2, y+w/2); ctx.scale(s,s); ctx.translate(-(x+w/2), -(y+w/2));
+    drawPiece(ctx,x,y,w,L.cell,colorOf(T,p.k,entry.inv),T.style); ctx.restore();
   }
   if (extra && extra.preview){
     const pv = extra.preview, x = L.pad+pv.c*L.step, y = L.pad+pv.r*L.step, w = pv.s*L.step-L.gap;
@@ -588,8 +673,13 @@ function renderTray(){
     tr.innerHTML = '';
     for (let i=0; i<CFG.TRAY; i++){ const b = document.createElement('button'); b.className = 'slot'; b.dataset.i = i; b.style.setProperty('--d', (i*0.025).toFixed(3) + 's'); b.appendChild(document.createElement('canvas')); tr.appendChild(b); }
   }
+  const fg = fuseGroup();
+  if (fg && !S.fuseHint){ S.fuseHint = true; toast('▦', '3× tippen: 4 gleiche werden groß'); }
   [...tr.children].forEach((b, i) => {
     const p = S.tray[i], cv = b.firstChild;
+    const inFuse = !!(fg && fg.includes(i) && !S.done);
+    b.classList.toggle('fuse', inFuse);
+    if (inFuse) b.dataset.taps = '×' + (3 - (fuseTaps.n || 0)); else delete b.dataset.taps;
     const size = b.clientWidth || 40;
     cv.width = Math.round(size*dpr); cv.height = Math.round(size*dpr);
     const ctx = cv.getContext('2d'); ctx.setTransform(dpr,0,0,dpr,0,0); ctx.clearRect(0,0,size,size);
@@ -601,6 +691,29 @@ function renderTray(){
     const w = p.s === 2 ? size*.84 : size*.54, u = p.s === 2 ? w/2 : w;
     drawPiece(ctx, (size-w)/2, (size-w)/2, w, u, colorOf(T,p.k,S.inv), T.style, p.sp ? SPECIALS[p.sp].g : null);
   });
+}
+
+/* 4 gleichfarbige kleine Steine in der Leiste → 3× tippen → ein großer Stein, 3 Plätze neu */
+const fuseTaps = {n: 0, t: 0};
+function fuseGroup(){
+  if (!S || S.done || !fitsAnywhere(occGrid(S.pieces, S.n), 2)) return null;
+  const by = {};
+  S.tray.forEach((p, i) => { if (p && p.s === 1 && !p.sp) (by[p.k] ||= []).push(i); });
+  const hit = Object.values(by).find(a => a.length >= 4);
+  return hit ? hit.slice(0, 4) : null;
+}
+function fuseTap(i){
+  const fg = fuseGroup();
+  if (!fg || !fg.includes(i)){ fuseTaps.n = 0; return false; }
+  const t = performance.now();
+  fuseTaps.n = (t - fuseTaps.t < 900) ? fuseTaps.n + 1 : 1; fuseTaps.t = t;
+  if (fuseTaps.n < 3) return false;
+  fuseTaps.n = 0;
+  const k = S.tray[fg[0]].k, occ = occGrid(S.pieces, S.n);
+  S.tray[i] = {s: 2, k};
+  for (const j of fg) if (j !== i) S.tray[j] = newPiece(occ, true);
+  S.sel = null; toast('▦', 'Verschmolzen!'); vibrate([10,30,10,30,20]); Sound.special('fuse');
+  return true;
 }
 
 function updateHud(){
@@ -716,6 +829,7 @@ function endDrag(e, cancel){
     if (!cancel && pv && pv.ok) place(d.i, pv.r, pv.c);
     else { if (!cancel && pv) Sound.bad(); requestDraw(); }
   } else if (!cancel){
+    if (fuseTap(d.i)){ renderTray(); return; }
     S.sel = S.sel === d.i ? null : d.i; renderTray();
   }
 }
