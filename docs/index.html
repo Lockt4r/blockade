@@ -41,6 +41,14 @@ svg{display:block}
 .iconbtn:active{transform:scale(.92)}
 .iconbtn svg{width:18px;height:18px}
 #newBtn.sure{background:var(--accent);color:#fff}
+@media (max-width:460px){
+  .top{gap:6px}
+  .logo{font-size:17px}
+  #nameBtn span{display:none}
+  .chip{height:34px;padding:0 10px}
+  .iconbtn{width:34px;height:34px}
+}
+@media (max-width:360px){ #timer svg{display:none} .logo{font-size:15px} }
 .progress{height:6px;border-radius:9px;background:var(--panel);overflow:hidden}
 .progress i{display:block;height:100%;width:0;background:var(--accent);border-radius:9px;transition:width .25s ease}
 
@@ -129,6 +137,7 @@ svg{display:block}
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 2M9.5 2.5h5"/></svg>
       <span id="timeTxt">0:00</span>
     </div>
+    <button class="iconbtn" id="soundBtn" aria-label="Ton"></button>
     <button class="iconbtn" id="galBtn" aria-label="Galerie öffnen">
       <svg viewBox="0 0 24 24" fill="currentColor"><rect x="3" y="3" width="8" height="8" rx="2"/><rect x="13" y="3" width="8" height="8" rx="2"/><rect x="3" y="13" width="8" height="8" rx="2"/><rect x="13" y="13" width="8" height="8" rx="2"/></svg>
     </button>
@@ -262,6 +271,140 @@ function invertHex(h){ const [r,g,b] = hexRgb(h); return rgbHex(255-r, 255-g, 25
 function rr(ctx,x,y,w,h,r){ r = Math.max(0, Math.min(r, w/2, h/2)); ctx.beginPath(); ctx.moveTo(x+r,y);
   ctx.arcTo(x+w,y,x+w,y+h,r); ctx.arcTo(x+w,y+h,x,y+h,r); ctx.arcTo(x,y+h,x,y,r); ctx.arcTo(x,y,x+w,y,r); ctx.closePath(); }
 function vibrate(ms){ try{ navigator.vibrate && navigator.vibrate(ms); }catch{} }
+
+/* ---------- Ton: Effekte + generierte Musik (Web Audio, keine Dateien) ---------- */
+const Sound = (() => {
+  let ac = null, master, sfxG, musG, noiseBuf;
+  let mode = ls.get('blockade.sound', 'sfx'); // 'sfx' | 'all' | 'off'
+  if (!['sfx','all','off'].includes(mode)) mode = 'sfx';
+  const PENTA = [0, 2, 4, 7, 9];
+  const midi = m => 440 * Math.pow(2, (m - 69) / 12);
+  const step = i => PENTA[((i % 5) + 5) % 5] + 12 * Math.floor(i / 5);
+  // Klangfarbe passt sich dem Look an
+  const TIMBRE = {
+    bauklotz:{w:'triangle', a:.004, d:.38, part:[[1,1],[4,.1]]},                  // Holz/Marimba
+    neon:    {w:'sawtooth', a:.012, d:.5,  part:[[1,.7],[1.006,.5]], f:2400},     // Synth
+    riso:    {w:'triangle', a:.006, d:.42, part:[[1,1],[2,.18]]},
+    pixel:   {w:'square',   a:.002, d:.22, part:[[1,1]], vol:.45},                // Chiptune
+    pastell: {w:'sine',     a:.003, d:.9,  part:[[1,1],[2.76,.22],[5.4,.07]]},    // Spieluhr
+  };
+  const T = () => TIMBRE[(typeof S !== 'undefined' && S && S.theme) || 'bauklotz'] || TIMBRE.bauklotz;
+
+  function unlock(){
+    if (mode === 'off' && !ac) return;
+    if (!ac){
+      try{ ac = new (window.AudioContext || window.webkitAudioContext)(); }catch{ return; }
+      master = ac.createGain(); master.gain.value = .9; master.connect(ac.destination);
+      sfxG = ac.createGain(); sfxG.gain.value = .45; sfxG.connect(master);
+      musG = ac.createGain(); musG.gain.value = 0; musG.connect(master);
+      noiseBuf = ac.createBuffer(1, ac.sampleRate, ac.sampleRate);
+      const ch = noiseBuf.getChannelData(0); for (let i = 0; i < ch.length; i++) ch[i] = Math.random()*2 - 1;
+      applyMode(false);
+    }
+    if (ac.state === 'suspended' && !document.hidden) ac.resume().catch(() => {});
+  }
+  const ok = () => ac && mode !== 'off';
+
+  function tone(m, t, vol, dest, dur){
+    const tb = T(), d = dur || tb.d, out = ac.createGain();
+    out.gain.setValueAtTime(.0001, t);
+    out.gain.exponentialRampToValueAtTime(Math.max(.0002, vol * (tb.vol || 1)), t + tb.a);
+    out.gain.exponentialRampToValueAtTime(.0001, t + d);
+    if (tb.f){ const f = ac.createBiquadFilter(); f.type = 'lowpass'; f.frequency.setValueAtTime(tb.f, t); f.frequency.exponentialRampToValueAtTime(500, t + d); out.connect(f); f.connect(dest); }
+    else out.connect(dest);
+    for (const [ratio, amp] of tb.part){
+      const o = ac.createOscillator(), g = ac.createGain();
+      o.type = ratio < 1.1 ? tb.w : 'sine'; o.frequency.value = midi(m) * ratio; g.gain.value = amp;
+      o.connect(g); g.connect(out); o.start(t); o.stop(t + d + .05);
+    }
+  }
+  function noise(t, dur, vol, f0, f1){
+    const src = ac.createBufferSource(), f = ac.createBiquadFilter(), g = ac.createGain();
+    src.buffer = noiseBuf; f.type = 'bandpass'; f.Q.value = 1.2;
+    f.frequency.setValueAtTime(f0, t); f.frequency.exponentialRampToValueAtTime(f1, t + dur);
+    g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(.0001, t + dur);
+    src.connect(f); f.connect(g); g.connect(sfxG); src.start(t); src.stop(t + dur + .05);
+  }
+  const now = () => ac.currentTime + .005;
+  const run = (notes, gap, vol, dur, off = 0) => { const t = now() + off; notes.forEach((m, i) => tone(m, t + i*gap, vol, sfxG, dur)); };
+
+  const sfx = {
+    pick(){ if (!ok()) return; tone(84, now(), .1, sfxG, .07); },
+    place(p){
+      if (!ok()) return;
+      const i = (p.c + (S.n - 1 - p.r)) % 10, m = 60 + step(i) - (p.s === 2 ? 12 : 0);
+      tone(m, now(), p.s === 2 ? .32 : .26, sfxG); noise(now(), .03, .12, 3200, 900);
+    },
+    bad(){ if (!ok()) return; const t = now(); tone(50, t, .16, sfxG, .1); tone(46, t + .08, .16, sfxG, .16); },
+    refresh(){ if (!ok()) return; run([67, 72, 76, 79], .045, .13, .18, .12); },
+    special(kind){
+      if (!ok()) return; const t = now();
+      if (kind === 'bomb'){ noise(t, .55, .7, 1600, 70); tone(36, t, .35, sfxG, .5); }
+      else if (kind === 'invert') run([88, 84, 79, 76, 72, 67], .04, .14, .2);
+      else if (kind === 'look'){ [60, 64, 67, 72].forEach(m => tone(m, t, .1, sfxG, 1.1)); run([84, 88, 91, 96], .06, .1, .3, .1); }
+      else if (kind === 'mirror') run([79, 91, 79, 91], .07, .14, .16);
+      else if (kind === 'beam') run([60, 64, 67, 72, 76, 79, 84], .025, .12, .16);
+      else run([72, 76, 79, 84, 88], .035, .13, .2);
+    },
+    finish(){ if (!ok()) return; run([60, 64, 67, 72, 76, 79, 84], .07, .16, .3); const t = now() + .5; [72, 76, 79].forEach(m => tone(m, t, .14, sfxG, 1.6)); },
+    whoosh(){ if (!ok()) return; noise(now(), .6, .4, 300, 4500); },
+  };
+
+  /* Musik: ruhige Pentatonik, Akkorde C–Am–F–G, Motiv mit Wiederholung (eingängig, nie exakt gleich) */
+  const BPM = 84, E = 60 / BPM / 2;
+  const ROOTS = [48, 45, 41, 43];
+  let musTimer = 0, nextT = 0, st = 0, motifA = null, motifB = null;
+  function genMotif(){
+    const a = []; let deg = 5 + Math.floor(Math.random()*5);
+    for (let i = 0; i < 16; i++){
+      if (i % 4 !== 0 && Math.random() < .45){ a.push(null); continue; }
+      deg = Math.max(3, Math.min(12, deg + pick([-2,-1,-1,0,1,1,2]))); a.push(deg);
+    }
+    return a;
+  }
+  function playStep(s, t){
+    const e = s % 16, phrase = Math.floor(s / 16) % 4, cycle = Math.floor(s / 64);
+    if (s % 128 === 0){ motifA = genMotif(); motifB = genMotif(); }
+    const root = ROOTS[phrase];
+    if (e === 0 || e === 8) tone(root, t, .2, musG, 1.3);
+    if (e === 12) tone(root + 7, t, .1, musG, .6);
+    if (cycle % 4 === 3 && phrase === 3) return; // kurze Atempause
+    const mot = phrase === 3 ? motifB : motifA, deg = mot[e];
+    if (deg != null) tone(60 + step(deg + (phrase === 1 && e > 8 ? 1 : 0)), t, .11, musG);
+  }
+  function sched(){ if (!ac) return; while (nextT < ac.currentTime + .3){ playStep(st, nextT); nextT += E; st++; } }
+  function startMusic(){
+    if (!ac || musTimer) return;
+    nextT = ac.currentTime + .15; st = 0; musTimer = setInterval(sched, 70);
+    musG.gain.cancelScheduledValues(ac.currentTime); musG.gain.setTargetAtTime(.5, ac.currentTime, .6);
+  }
+  function stopMusic(){
+    if (!ac) return; clearInterval(musTimer); musTimer = 0;
+    musG.gain.cancelScheduledValues(ac.currentTime); musG.gain.setTargetAtTime(0, ac.currentTime, .15);
+  }
+
+  const ICONS = {
+    sfx: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" fill="currentColor"/><path d="M16 9a4 4 0 0 1 0 6"/></svg>',
+    all: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M9 17.5V6.2l10-2.2v11.3" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linejoin="round"/><ellipse cx="6.6" cy="17.6" rx="2.9" ry="2.3"/><ellipse cx="16.6" cy="15.4" rx="2.9" ry="2.3"/></svg>',
+    off: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" fill="currentColor"/><path d="M16 9.5l5 5M21 9.5l-5 5"/></svg>',
+  };
+  const LABEL = {sfx: ['♪', 'Nur Effekte'], all: ['♫', 'Musik + Effekte'], off: ['✕', 'Ton aus']};
+  function applyMode(announce){
+    ls.set('blockade.sound', mode);
+    const b = document.getElementById('soundBtn');
+    if (b){ b.innerHTML = ICONS[mode]; b.setAttribute('aria-label', 'Ton: ' + LABEL[mode][1]); }
+    if (ac){ if (mode === 'all') startMusic(); else stopMusic(); if (mode === 'off') ac.suspend().catch(() => {}); else if (!document.hidden) ac.resume().catch(() => {}); }
+    if (announce) toast(LABEL[mode][0], LABEL[mode][1]);
+  }
+  function cycle(){ mode = {sfx: 'all', all: 'off', off: 'sfx'}[mode]; unlock(); applyMode(true); }
+  document.addEventListener('visibilitychange', () => {
+    if (!ac) return;
+    if (document.hidden) ac.suspend().catch(() => {}); else if (mode !== 'off') ac.resume().catch(() => {});
+  });
+  document.addEventListener('pointerdown', unlock, true);
+  document.addEventListener('keydown', unlock, true);
+  return {...sfx, cycle, init: () => applyMode(false)};
+})();
 
 /* ---------- Zeichnen ---------- */
 function colorOf(T, k, inv){ const c = T.pal[k % T.pal.length]; return inv ? invertHex(c) : c; }
@@ -411,7 +554,7 @@ function newPiece(occ, allowSpecial){
 function newTray(){
   const occ = occGrid(S.pieces, S.n);
   S.tray = Array.from({length: CFG.TRAY}, () => newPiece(occ, true));
-  S.sel = null;
+  S.sel = null; Sound.refresh();
   const tr = $('tray'); tr.classList.remove('fresh'); void tr.offsetWidth; tr.classList.add('fresh');
 }
 const filled = () => S.pieces.reduce((a,p) => a + p.s*p.s, 0);
@@ -486,7 +629,7 @@ function place(slot, r, c){
   const piece = {id: S.nextId++, r, c, s: p.s, k: p.k};
   S.pieces.push(piece); if (!reduceMotion) anims.set(piece.id, performance.now());
   S.tray[slot] = null; S.sel = null;
-  vibrate(8);
+  vibrate(8); Sound.place(piece);
   let force = false;
   if (p.sp) force = applySpecial(p.sp, piece);
   const occ2 = occGrid(S.pieces, S.n);
@@ -501,7 +644,7 @@ function place(slot, r, c){
 }
 
 function applySpecial(kind, piece){
-  const sp = SPECIALS[kind]; toast(sp.g, sp.t); vibrate([12,40,12]);
+  const sp = SPECIALS[kind]; toast(sp.g, sp.t); vibrate([12,40,12]); Sound.special(kind);
   if (kind === 'invert') S.inv = !S.inv;
   else if (kind === 'shuffle') return true;
   else if (kind === 'look'){ const others = Object.keys(THEMES).filter(t => t !== S.theme); applyTheme(pick(others)); }
@@ -555,6 +698,7 @@ trayEl.addEventListener('pointerdown', e => {
   const i = +b.dataset.i; if (!S.tray[i]) return;
   e.preventDefault();
   drag = {i, id: e.pointerId, x: e.clientX, y: e.clientY, moved: false, touch: e.pointerType !== 'mouse', el: b};
+  Sound.pick();
   try{ b.setPointerCapture(e.pointerId); }catch{}
 });
 trayEl.addEventListener('pointermove', e => {
@@ -569,7 +713,8 @@ function endDrag(e, cancel){
   const d = drag; drag = null; ghost.style.display = 'none'; d.el.classList.remove('dragging');
   if (d.moved){
     const pv = preview; preview = null;
-    if (!cancel && pv && pv.ok) place(d.i, pv.r, pv.c); else requestDraw();
+    if (!cancel && pv && pv.ok) place(d.i, pv.r, pv.c);
+    else { if (!cancel && pv) Sound.bad(); requestDraw(); }
   } else if (!cancel){
     S.sel = S.sel === d.i ? null : d.i; renderTray();
   }
@@ -585,7 +730,7 @@ boardCv.addEventListener('pointerdown', e => {
   const p = S.tray[S.sel]; if (!p) return;
   const {r, c} = cellFromPoint(e.clientX, e.clientY, p.s);
   const rc = Math.max(0, Math.min(S.n-p.s, r)), cc = Math.max(0, Math.min(S.n-p.s, c));
-  if (!place(S.sel, rc, cc)) { vibrate(30); }
+  if (!place(S.sel, rc, cc)) { vibrate(30); Sound.bad(); }
 });
 
 /* ---------- Ende, Wisch-Bonus, Speichern ---------- */
@@ -597,7 +742,7 @@ function currentEntry(){
 async function finish(){
   if (S.done) return;
   S.done = true; S.secs = (Date.now() - S.t0)/1000; updateHud(); renderTray();
-  vibrate([20,60,20,60,40]);
+  vibrate([20,60,20,60,40]); Sound.finish();
   saved = false; resultEntry = currentEntry();
   await showResult(resultEntry, 'fresh');
   if (S.secs <= CFG.SPEED){
@@ -607,7 +752,7 @@ async function finish(){
 }
 $('blurOffer').addEventListener('click', async () => {
   clearTimeout(blurTimer); $('blurOffer').hidden = true;
-  S.blur = true; resultEntry.blur = true; await showResult(resultEntry, 'fresh'); toast('≋', 'Verwischt!'); saveResult();
+  Sound.whoosh(); S.blur = true; resultEntry.blur = true; await showResult(resultEntry, 'fresh'); toast('≋', 'Verwischt!'); saveResult();
 });
 
 async function showResult(entry, mode){
@@ -811,6 +956,7 @@ function start(data){
   else { S = freshState('bauklotz'); applyTheme('bauklotz'); newTray(); }
   if (TEST){ const t = document.createElement('div'); t.className = 'test'; t.textContent = 'TESTMODUS'; document.body.appendChild(t); }
   showName(); sizeBoard(); updateHud();
+  Sound.init(); $('soundBtn').onclick = () => Sound.cycle();
   new ResizeObserver(() => sizeBoard()).observe($('boardWrap'));
   document.fonts && document.fonts.ready.then(() => renderTray());
   initStore();
