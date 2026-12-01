@@ -659,7 +659,7 @@ const Store = {remote: null, db: null, canWrite: false, shared: [], ready: false
 /* Supabase (für GitHub Pages): wird aktiv, wenn config.js URL und Key setzt */
 const SB = window.BLOCKADE_CONFIG || {};
 const sbOn = !!(SB.supabaseUrl && SB.supabaseKey);
-const sbBase = sbOn ? SB.supabaseUrl.replace(/\/+$/, '') + '/rest/v1/gallery' : '';
+const sbBase = sbOn ? String(SB.supabaseUrl).trim().replace(/\/+$/, '').replace(/\/rest\/v1$/, '') + '/rest/v1/gallery' : '';
 function sbHeaders(){
   const h = {apikey: SB.supabaseKey, 'Content-Type': 'application/json'};
   if (!String(SB.supabaseKey).startsWith('sb_')) h.Authorization = 'Bearer ' + SB.supabaseKey; // alter anon-Key (JWT)
