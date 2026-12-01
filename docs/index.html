@@ -29,7 +29,7 @@ button{font:inherit;color:inherit;cursor:pointer;border:0;background:none;-webki
 button:focus-visible,input:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
 svg{display:block}
 
-.play{width:clamp(260px,min(100%,calc(100svh - 250px)),560px);margin:0 auto;padding-block:14px 20px;display:flex;flex-direction:column;gap:12px}
+.play{width:clamp(260px,min(100%,calc((100svh - 170px) / 1.42)),560px);margin:0 auto;padding-block:14px 20px;display:flex;flex-direction:column;gap:12px}
 .top{display:flex;align-items:center;gap:8px}
 .logo{font-family:var(--display);font-size:clamp(18px,5.4vw,26px);letter-spacing:.04em;line-height:1;margin-right:auto;white-space:nowrap}
 .logo b{color:var(--accent);font-weight:400}
@@ -46,7 +46,7 @@ svg{display:block}
 
 .boardWrap{width:100%;aspect-ratio:1;max-width:100%;position:relative;touch-action:none}
 #board{display:block;width:100%;height:100%}
-.tray{display:grid;grid-template-columns:repeat(6,1fr);gap:8px;padding:10px;background:var(--panel);border-radius:var(--radius);touch-action:none}
+.tray{display:grid;grid-template-columns:repeat(5,1fr);gap:8px;padding:10px;background:var(--panel);border-radius:var(--radius);touch-action:none}
 .slot{aspect-ratio:1;border-radius:12px;background:var(--empty);display:grid;place-items:center;position:relative;touch-action:none}
 .slot canvas{width:100%;height:100%;display:block;pointer-events:none}
 .slot.sel{box-shadow:0 0 0 3px var(--accent)}
@@ -55,10 +55,7 @@ svg{display:block}
 .slot.special::after{content:"";position:absolute;inset:3px;border-radius:9px;background:var(--empty);z-index:-1}
 @property --a{syntax:"<angle>";inherits:false;initial-value:0deg}
 @keyframes spin{to{--a:360deg}}
-.tray.fresh .slot canvas{animation:drop .32s cubic-bezier(.3,1.5,.5,1) both}
-.tray.fresh .slot:nth-child(2) canvas{animation-delay:.03s}.tray.fresh .slot:nth-child(3) canvas{animation-delay:.06s}
-.tray.fresh .slot:nth-child(4) canvas{animation-delay:.09s}.tray.fresh .slot:nth-child(5) canvas{animation-delay:.12s}
-.tray.fresh .slot:nth-child(6) canvas{animation-delay:.15s}
+.tray.fresh .slot canvas{animation:drop .32s cubic-bezier(.3,1.5,.5,1) both;animation-delay:var(--d,0s)}
 @keyframes drop{from{transform:translateY(-14px) scale(.6);opacity:0}to{transform:none;opacity:1}}
 
 #ghost{position:fixed;left:0;top:0;pointer-events:none;z-index:50;display:none;filter:drop-shadow(0 10px 14px rgba(0,0,0,.28))}
@@ -208,7 +205,7 @@ const TEST = H.includes('test');
 const nMatch = H.match(/n(\d{1,2})/);
 const CFG = {
   N: nMatch ? Math.max(5, Math.min(20, +nMatch[1])) : 10,
-  TRAY: 6,
+  TRAY: 10,            // 2 Reihen à 5; neu gewürfelt, sobald 5 verbraucht sind
   P2: 0.22,            // Anteil 2×2-Steine
   SPECIAL: TEST ? 0.2 : 0.005,
   SPEED: TEST ? 9999 : 60,   // Sekunden für den Wisch-Bonus
@@ -240,7 +237,9 @@ const SPECIALS = {
   bomb:{g:'✸', t:'Bumm!'},
   beam:{g:'✚', t:'Farbstrahl!'},
 };
-const SPECIAL_KEYS = Object.keys(SPECIALS);
+// Gewichtung: "Neue Steine" kommt 4× so oft wie die anderen Sonderblöcke
+const SPECIAL_WEIGHT = {shuffle: 4};
+const SPECIAL_KEYS = Object.keys(SPECIALS).flatMap(k => Array(SPECIAL_WEIGHT[k] || 1).fill(k));
 
 /* ---------- Namen ---------- */
 const ADJ = ['Flinker','Kniffliger','Wilder','Schlauer','Karierter','Gemütlicher','Kosmischer','Verwirrter','Mutiger','Hüpfender','Grummeliger','Funkelnder','Müder','Zackiger','Pfiffiger','Knuspriger'];
@@ -404,7 +403,8 @@ function fitsAnywhere(occ, s){
 }
 function newPiece(occ, allowSpecial){
   const k = Math.floor(Math.random()*6);
-  if (allowSpecial && Math.random() < CFG.SPECIAL) return {s:1, k, sp: pick(SPECIAL_KEYS)};
+  // CFG.SPECIAL gilt je Sonderblock-Art mit Gewicht 1; "Neue Steine" zählt 4×
+  if (allowSpecial && Math.random() < CFG.SPECIAL * SPECIAL_KEYS.length / Object.keys(SPECIALS).length) return {s:1, k, sp: pick(SPECIAL_KEYS)};
   const s = (Math.random() < CFG.P2 && fitsAnywhere(occ,2)) ? 2 : 1;
   return {s, k};
 }
@@ -443,7 +443,7 @@ function renderTray(){
   const tr = $('tray'); const T = THEMES[S.theme];
   if (tr.children.length !== CFG.TRAY){
     tr.innerHTML = '';
-    for (let i=0; i<CFG.TRAY; i++){ const b = document.createElement('button'); b.className = 'slot'; b.dataset.i = i; b.appendChild(document.createElement('canvas')); tr.appendChild(b); }
+    for (let i=0; i<CFG.TRAY; i++){ const b = document.createElement('button'); b.className = 'slot'; b.dataset.i = i; b.style.setProperty('--d', (i*0.025).toFixed(3) + 's'); b.appendChild(document.createElement('canvas')); tr.appendChild(b); }
   }
   [...tr.children].forEach((b, i) => {
     const p = S.tray[i], cv = b.firstChild;
